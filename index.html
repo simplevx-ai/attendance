@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b5d63">
+<meta name="robots" content="noindex,nofollow">
+<title>출퇴근 체크</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+:root{--teal:#0b5d63;--ink:#14161a;--mute:#5b6470;--line:#d9e0e2;--card:#f3f7f7;--warn:#b3360b;--warnbg:#fff1ea;--okbg:#e3f3f1}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.5 "Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif}
+header{background:var(--teal);color:#fff;padding:18px 20px 24px}
+.t{font-size:15px;opacity:.9}.clock{font:700 56px/1.05 system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+main{padding:20px;max-width:480px;margin:0 auto}
+label{display:block;font-size:14px;color:var(--mute);margin-bottom:14px}
+select,input{display:block;width:100%;margin-top:6px;font:inherit;font-size:19px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;min-height:54px;background:#fff;color:var(--ink)}
+select:focus,input:focus,button:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+.btns{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:6px 0 18px}
+.big{font-weight:700;font-size:24px;font-family:inherit;min-height:84px;border:0;border-radius:16px;color:#fff;background:var(--teal);cursor:pointer}
+.big.out{background:var(--ink)}.big:disabled{opacity:.45}
+.today{display:flex;justify-content:space-between;background:var(--card);border-radius:12px;padding:12px 16px;font-size:16px}
+.today b{font-variant-numeric:tabular-nums}
+#res{border-radius:14px;padding:16px;margin:16px 0;font-size:17px}
+#res:empty{display:none}#res.ok{background:var(--okbg);color:var(--teal)}#res.no{background:var(--warnbg);color:var(--warn)}#res.wait{background:var(--card);color:var(--mute)}
+#res b{display:block;font-size:22px;margin-bottom:2px}
+.note{font-size:13px;color:var(--mute);margin-top:18px}
+.link{background:none;border:0;color:var(--teal);font:inherit;font-size:14px;text-decoration:underline;padding:8px 0;cursor:pointer}
+.foot{font-size:12px;color:var(--mute);margin-top:10px}
+#stop{display:none;background:var(--warnbg);color:var(--warn);border-radius:14px;padding:18px;font-size:17px}
+</style></head><body>
+<header><div class="t" id="date"></div><div class="clock" id="clock">--:--</div></header>
+<main>
+  <div id="stop"></div>
+  <div id="app">
+    <label>이름<select id="name"><option value="">불러오는 중…</option></select></label>
+    <label>PIN<input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="숫자 4자리"></label>
+    <div class="btns"><button class="big" id="bIn">출근</button><button class="big out" id="bOut">퇴근</button></div>
+    <div class="today"><span>오늘 출근 <b id="tIn">-</b></span><span>퇴근 <b id="tOut">-</b></span></div>
+    <div id="res" role="status" aria-live="polite"></div>
+    <p class="note">버튼을 누르면 현재 위치(GPS)를 확인한 뒤 <b>구글 서버 시각</b>으로 기록됩니다. 처음 출퇴근한 휴대폰이 본인 기기로 등록되니 다른 사람 폰으로 누르지 마세요.</p>
+    <button class="link" id="where">내 위치 좌표 보기 (관리자가 사무실 좌표 정할 때)</button>
+    <div class="foot">v<span id="ver"></span> · 기기 <span id="dev">-</span></div>
+  </div>
+</main>
+<script>
+const APP_VERSION = '2.0.0';
+const $ = s => document.querySelector(s);
+const pad = n => String(n).padStart(2, '0');
+const WD = '일월화수목금토';
+$('#ver').textContent = APP_VERSION;
+
+function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+function storageOk() { try { localStorage.setItem('att_t', '1'); localStorage.removeItem('att_t'); return true; } catch (e) { return false; } }
+function stop(msg) { $('#app').style.display = 'none'; const s = $('#stop'); s.style.display = 'block'; s.textContent = msg; }
+
+// 카카오톡·네이버 등 앱 안 브라우저는 저장공간이 따로라 기기 등록이 꼬임 → 바깥 브라우저로
+const UA = navigator.userAgent;
+if (/KAKAOTALK/i.test(UA)) {
+  location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);
+  stop('카카오톡 안에서는 기록할 수 없습니다. 오른쪽 아래(또는 위) ⋮ 메뉴 → "다른 브라우저로 열기"를 눌러 크롬이나 삼성인터넷으로 여세요.');
+  throw new Error('in-app');
+}
+if (/(NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\))/i.test(UA)) {
+  stop('앱 안 브라우저에서는 기록할 수 없습니다. ⋮ 메뉴 → "다른 브라우저로 열기"를 눌러 크롬이나 삼성인터넷(아이폰은 사파리)으로 여세요.');
+  throw new Error('in-app');
+}
+
+// 서버 주소: 관리사무소에서 받은 링크의 #a=… 부분을 기억
+(function () {
+  const m = location.hash.match(/[#&]a=([A-Za-z0-9_-]{20,})/);
+  if (m) store('att_api', m[1]); // 주소의 #a=…는 지우지 않음: 아이폰 '홈 화면에 추가' 아이콘이 이 주소를 그대로 씀
+})();
+const API_ID = store('att_api');
+const API = API_ID ? `https://script.google.com/macros/s/${API_ID}/exec` : '';
+
+function call(action, arg) {
+  if (!API) return Promise.reject(new Error('서버 주소가 없습니다. 관리사무소에서 받은 링크로 다시 여세요.'));
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 30000);
+  return fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action }, arg || {})), signal: ctl.signal })
+    .then(r => r.json())
+    .catch(() => { throw new Error('서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.'); })
+    .finally(() => clearTimeout(tm));
+}
+function deviceId() {
+  if (!storageOk()) return '';
+  let id = store('att_device');
+  if (!id) { id = crypto.randomUUID ? crypto.randomUUID() : (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)); store('att_device', id); }
+  return id;
+}
+function locate() {
+  return new Promise((res, rej) => {
+    if (!navigator.geolocation) return rej(new Error('이 기기는 위치 기능을 지원하지 않습니다.'));
+    navigator.geolocation.getCurrentPosition(p => res(p.coords),
+      e => rej(new Error(e.code === 1 ? '위치 권한이 꺼져 있습니다. 휴대폰 설정 → 앱 → 크롬(삼성인터넷) → 권한 → 위치를 "허용"으로 바꿔 주세요.' : '위치를 찾지 못했습니다. 잠시 후 다시 눌러 주세요.')),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+  });
+}
+function show(cls, title, text) { const r = $('#res'); r.className = cls; r.innerHTML = ''; const b = document.createElement('b'); b.textContent = title; r.append(b, document.createTextNode(text || '')); }
+function tick() { const d = new Date(); $('#clock').textContent = pad(d.getHours()) + ':' + pad(d.getMinutes()); $('#date').textContent = `${d.getMonth() + 1}월 ${d.getDate()}일 ${WD[d.getDay()]}요일`; }
+setInterval(tick, 1000); tick();
+
+async function loadToday() {
+  const n = $('#name').value; if (!n) return;
+  try { const t = await call('getToday', { name: n }); $('#tIn').textContent = t.in ? t.in.slice(0, 5) : '-'; $('#tOut').textContent = t.out ? t.out.slice(0, 5) : '-'; } catch (e) {}
+}
+let busy = false;
+async function punch(type) {
+  if (busy) return;
+  const name = $('#name').value, pin = $('#pin').value.trim();
+  if (!name) return show('no', '이름을 선택하세요');
+  if (!/^\d{4}$/.test(pin)) return show('no', 'PIN 4자리를 입력하세요');
+  if (type === 'out' && !confirm(`${name} 님, 지금 퇴근을 기록할까요?`)) return;
+  busy = true; $('#bIn').disabled = $('#bOut').disabled = true;
+  try {
+    show('wait', '위치 확인 중…', '잠시만 기다려 주세요.');
+    const c = await locate();
+    show('wait', '기록 중…', `GPS 오차 약 ${Math.round(c.accuracy)}m`);
+    const r = await call('punch', { name, pin, type, lat: c.latitude, lng: c.longitude, acc: c.accuracy, deviceId: deviceId() });
+    if (r.ok) {
+      show(r.result === '정상' ? 'ok' : 'no', `${r.type} ${r.time} · ${r.result}`, `${r.note ? r.note + ' · ' : ''}사무실에서 ${r.dist}m${r.newDevice ? ' · 이 휴대폰이 본인 기기로 등록되었습니다' : ''}`);
+      $('#pin').value = ''; loadToday();
+    } else show('no', '기록되지 않았습니다', r.msg);
+  } catch (e) { show('no', '기록되지 않았습니다', e.message); }
+  busy = false; $('#bIn').disabled = $('#bOut').disabled = false;
+}
+$('#bIn').onclick = () => punch('in');
+$('#bOut').onclick = () => punch('out');
+$('#name').onchange = () => { store('att_name', $('#name').value); $('#tIn').textContent = $('#tOut').textContent = '-'; loadToday(); };
+$('#where').onclick = async () => {
+  try { show('wait', '위치 확인 중…'); const c = await locate(); show('ok', `${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)}`, ` (오차 약 ${Math.round(c.accuracy)}m) — 이 두 숫자를 설정 탭의 사무실위도·사무실경도에 넣으세요. 오차가 30m 이하일 때 적는 게 좋습니다.`); }
+  catch (e) { show('no', '위치를 가져오지 못했습니다', e.message); }
+};
+
+if (!API) stop('서버 주소가 없습니다. 관리사무소에서 받은 출퇴근 링크를 눌러 다시 여세요.');
+else if (!storageOk()) stop('이 브라우저는 기기 등록이 안 됩니다. 시크릿(비공개) 모드를 끄고 크롬·삼성인터넷 일반 창에서 여세요.');
+else {
+  const d = deviceId(); $('#dev').textContent = d.slice(0, 8);
+  call('getNames').then(r => {
+    if (!r.ok) throw new Error(r.msg || '명단 오류');
+    const sel = $('#name'); sel.innerHTML = '<option value="">이름을 선택하세요</option>';
+    (r.names || []).forEach(n => { const o = document.createElement('option'); o.value = o.textContent = n; sel.append(o); });
+    const saved = store('att_name'); if (saved && r.names.includes(saved)) { sel.value = saved; loadToday(); }
+  }).catch(e => show('no', '직원 명단을 불러오지 못했습니다', e.message));
+}
+</script>
+</body></html>
