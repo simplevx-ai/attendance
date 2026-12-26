@@ -4,7 +4,7 @@
 <meta name="theme-color" content="#0b5d63">
 <meta name="robots" content="noindex,nofollow">
 <title>출퇴근 체크</title>
-<!-- 비밀번호 화면 --><script src="gate.js" data-kakao></script><script>window.DANDI_GATE||document.write('<p style="padding:24px;font:16px/1.6 sans-serif">화면을 불러오지 못했어요. 새로고침해 주세요.</p><plaintext hidden>')</script>
+<!-- 비밀번호 화면 --><script src="gate.js" data-kakao></script><script>window.DANDI_GATE||(function(){var n=9;try{var c=+sessionStorage.getItem('dandi-try')||0;sessionStorage.setItem('dandi-try',c+1);n=c}catch(e){}var a=n<3&&navigator.onLine!==false;if(!a)try{sessionStorage.removeItem('dandi-try')}catch(e){}document.write('<div style="padding:24px;font:18px/1.6 sans-serif;word-break:keep-all">'+(a?'인터넷이 느려요. 다시 불러오고 있어요…':'인터넷이 약해서 화면을 받지 못했어요.<br><button onclick="location.reload()" style="margin-top:12px;min-height:52px;padding:0 22px;border:0;border-radius:12px;background:#0b1f4b;color:#fff;font:inherit;font-weight:700">다시 불러오기</button>')+'</div><plaintext hidden>');if(a)setTimeout(function(){location.reload()},1500*(n+1))})()</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -76,12 +76,12 @@ if (/(NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\))/i.te
 const API_ID = store('att_api');
 const API = API_ID ? `https://script.google.com/macros/s/${API_ID}/exec` : '';
 
-function call(action, arg) {
+function call(action, arg, ms) {
   if (!API) return Promise.reject(new Error('서버 주소가 없습니다. 관리사무소에서 받은 링크로 다시 여세요.'));
-  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 30000);
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), ms || 30000);
   return fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action }, arg || {})), signal: ctl.signal })
-    .then(r => r.json())
-    .catch(() => { throw new Error('서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.'); })
+    .then(r => r.json()).then(r => { if (!r || typeof r.ok !== 'boolean') throw 0; return r; })
+    .catch(() => { const e = new Error('서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.'); e.net = true; throw e; })
     .finally(() => clearTimeout(tm));
 }
 function deviceId() {
@@ -102,14 +102,24 @@ function show(cls, title, text) { const r = $('#res'); r.className = cls; r.inne
 function tick() { const d = new Date(); $('#clock').textContent = pad(d.getHours()) + ':' + pad(d.getMinutes()); $('#date').textContent = `${d.getMonth() + 1}월 ${d.getDate()}일 ${WD[d.getDay()]}요일`; }
 setInterval(tick, 1000); tick();
 
-async function loadToday() {
-  const n = $('#name').value; if (!n) return;
-  try { const t = await call('getToday', { name: n }); $('#tIn').textContent = t.in ? t.in.slice(0, 5) : '-'; $('#tOut').textContent = t.out ? t.out.slice(0, 5) : '-'; } catch (e) {}
+let todayNo = 0; // 늦게 온 답이 다른 이름의 시각을 덮어쓰지 않게
+async function loadToday(ms, n = $('#name').value) {
+  const no = ++todayNo; if (!n) return null;
+  try { const t = await call('getToday', { name: n }, ms); if (!t.ok) return null; if (no === todayNo && n === $('#name').value) { $('#tIn').textContent = t.in ? t.in.slice(0, 5) : '-'; $('#tOut').textContent = t.out ? t.out.slice(0, 5) : '-'; } return t; } catch (e) { return null; }
+}
+// 답이 늦어 끊겨도 서버에는 기록됐을 수 있다 → 오늘 기록을 다시 물어보고 알려 준다
+async function afterCut(type, name) {
+  const k = type === 'out' ? '퇴근' : '출근';
+  show('wait', '답이 늦어요. 기록됐는지 확인 중…', '잠시만 기다려 주세요.');
+  const t = await loadToday(20000, name), at = t && (type === 'out' ? t.out : t.in);
+  if (at) { show('ok', `${k} ${at.slice(0, 5)} 기록되어 있습니다`, '다시 누르지 않아도 됩니다.'); $('#pin').value = ''; }
+  else show('no', t ? `아직 ${k} 기록이 없습니다` : '기록됐는지 확인하지 못했습니다', '인터넷 연결을 확인하고 다시 눌러 주세요. 여러 번 눌러도 두 번 기록되지 않습니다.');
 }
 let busy = false;
 async function punch(type) {
   if (busy) return;
   const name = $('#name').value, pin = $('#pin').value.trim();
+  if (!name && !namesOk) return loadNames();
   if (!name) return show('no', '이름을 선택하세요');
   if (!/^\d{4}$/.test(pin)) return show('no', 'PIN 4자리를 입력하세요');
   if (type === 'out' && !confirm(`${name} 님, 지금 퇴근을 기록할까요?`)) return;
@@ -123,7 +133,7 @@ async function punch(type) {
       show(r.result === '정상' ? 'ok' : 'no', `${r.type} ${r.time} · ${r.result}`, `${r.note ? r.note + ' · ' : ''}사무실에서 ${r.dist}m${r.newDevice ? ' · 이 휴대폰이 본인 기기로 등록되었습니다' : ''}`);
       $('#pin').value = ''; loadToday();
     } else show('no', '기록되지 않았습니다', r.msg);
-  } catch (e) { show('no', '기록되지 않았습니다', e.message); }
+  } catch (e) { if (e.net) await afterCut(type, name); else show('no', '기록되지 않았습니다', e.message); }
   busy = false; $('#bIn').disabled = $('#bOut').disabled = false;
 }
 $('#bIn').onclick = () => punch('in');
@@ -133,17 +143,32 @@ $('#where').onclick = async () => {
   try { show('wait', '위치 확인 중…'); const c = await locate(); show('ok', `${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)}`, ` (오차 약 ${Math.round(c.accuracy)}m) — 이 두 숫자를 설정 탭의 사무실위도·사무실경도에 넣으세요. 오차가 30m 이하일 때 적는 게 좋습니다.`); }
   catch (e) { show('no', '위치를 가져오지 못했습니다', e.message); }
 };
+// 직원 명단: 못 받으면 '불러오는 중…'에 멈추지 않고 다시 불러오기 단추를 보여 준다
+let namesOk = false, naming = false;
+function loadNames() {
+  const sel = $('#name');
+  if (naming) return show('wait', '직원 명단을 불러오는 중…', '잠시만 기다려 주세요.');
+  const wipe = () => { if ($('#res').textContent.startsWith('직원 명단')) $('#res').textContent = ''; };
+  naming = true; sel.innerHTML = '<option value="">불러오는 중…</option>'; wipe();
+  call('getNames').then(r => {
+    if (!r.ok) throw new Error(r.msg || '명단 오류');
+    namesOk = true; wipe();
+    sel.innerHTML = '<option value="">이름을 선택하세요</option>';
+    (r.names || []).forEach(n => { const o = document.createElement('option'); o.value = o.textContent = n; sel.append(o); });
+    const saved = store('att_name'); if (saved && (r.names || []).includes(saved)) { sel.value = saved; loadToday(); }
+  }).catch(e => {
+    sel.innerHTML = '<option value="">명단을 받지 못했어요</option>';
+    show('no', '직원 명단을 불러오지 못했습니다', e.message);
+    const b = document.createElement('button'); b.className = 'big'; b.textContent = '명단 다시 불러오기'; b.style.cssText = 'display:block;width:100%;min-height:60px;margin-top:12px;font-size:19px'; b.onclick = loadNames; $('#res').append(b);
+  }).finally(() => { naming = false; });
+}
 
 if (!API) stop('서버 주소가 없습니다. 관리사무소에서 받은 출퇴근 링크를 눌러 다시 여세요.');
 else if (!storageOk()) stop('이 브라우저는 기기 등록이 안 됩니다. 시크릿(비공개) 모드를 끄고 크롬·삼성인터넷 일반 창에서 여세요.');
 else {
   const d = deviceId(); $('#dev').textContent = d.slice(0, 8);
-  call('getNames').then(r => {
-    if (!r.ok) throw new Error(r.msg || '명단 오류');
-    const sel = $('#name'); sel.innerHTML = '<option value="">이름을 선택하세요</option>';
-    (r.names || []).forEach(n => { const o = document.createElement('option'); o.value = o.textContent = n; sel.append(o); });
-    const saved = store('att_name'); if (saved && r.names.includes(saved)) { sel.value = saved; loadToday(); }
-  }).catch(e => show('no', '직원 명단을 불러오지 못했습니다', e.message));
+  loadNames();
+  window.addEventListener('online', () => { if (!namesOk) loadNames(); });
 }
 </script>
 </body></html>
